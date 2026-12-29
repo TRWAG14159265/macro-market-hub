@@ -47,7 +47,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <h1>💹 台美股・匯・債・利率 總經與市場分析</h1>
       <div class="sub" id="subTitle"></div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
       <div id="rangeBtns" style="display:flex;gap:4px;">
         <button data-r="90" onclick="setRange(90)">3M</button>
         <button data-r="180" onclick="setRange(180)">6M</button>
@@ -55,6 +55,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <button data-r="1095" onclick="setRange(1095)">3Y</button>
         <button data-r="1825" onclick="setRange(1825)">5Y</button>
         <button data-r="9999" onclick="setRange(9999)">10Y</button>
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;font-size:12.5px;">
+        <input type="date" id="customStart" onchange="applyCustomRange()" style="font:inherit;font-size:12px;padding:5px 7px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);" />
+        <span style="color:var(--muted);">～</span>
+        <input type="date" id="customEnd" onchange="applyCustomRange()" style="font:inherit;font-size:12px;padding:5px 7px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);" />
       </div>
       <button id="themeBtn" onclick="toggleTheme()">🌙 深色</button>
     </div>
@@ -266,7 +271,7 @@ const LABELS = {
   TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)',
   GOLD:'黃金期貨 (GC=F)', WTI:'WTI 原油 (CL=F)', BRENT:'布蘭特原油 (BZ=F)', VIX:'VIX 恐慌指數'
 };
-let curDays = 365, curTab = 'ov', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
+let curDays = 365, customStart = '', customEnd = '', curTab = 'ov', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
 let secPicks = [{ mkt:'TW', sym:'00891.TW' }, { mkt:'US', sym:'XLK' }];
 
 (function(){ const s=localStorage.getItem('mmh_theme')||'light'; document.documentElement.setAttribute('data-theme',s); updateBtn(); })();
@@ -282,9 +287,33 @@ function cutoffDate(days){
   const dt = new Date(Date.now() - days * 86400000);
   return dt.toISOString().slice(0, 10);
 }
-function filterSeries(key, days=curDays){
-  const cut = cutoffDate(days);
-  return (P.series[key] || []).filter(p => p[0] >= cut);
+function getDateBounds(){
+  if(customStart && customEnd){
+    return customStart <= customEnd ? [customStart, customEnd] : [customEnd, customStart];
+  }
+  return [cutoffDate(curDays), '9999-12-31'];
+}
+function filterSeries(key, days=null){
+  const [s, e] = days != null ? [cutoffDate(days), '9999-12-31'] : getDateBounds();
+  return (P.series[key] || []).filter(p => p[0] >= s && p[0] <= e);
+}
+function syncDateInputs(){
+  const sEl = document.getElementById('customStart'), eEl = document.getElementById('customEnd');
+  if(!sEl || !eEl) return;
+  const all = P.series.SPX || P.series.TWII || [];
+  const minD = all.length ? all[0][0] : '2016-01-01';
+  const maxD = all.length ? all[all.length-1][0] : new Date().toISOString().slice(0,10);
+  sEl.min = minD; sEl.max = maxD; eEl.min = minD; eEl.max = maxD;
+  if(customStart && customEnd){ sEl.value = customStart; eEl.value = customEnd; }
+  else { sEl.value = curDays >= 9000 ? minD : cutoffDate(curDays); eEl.value = maxD; }
+}
+function applyCustomRange(){
+  const s = document.getElementById('customStart').value;
+  const e = document.getElementById('customEnd').value;
+  if(!s || !e) return;
+  customStart = s; customEnd = e;
+  document.querySelectorAll('#rangeBtns button').forEach(b=>b.classList.remove('active'));
+  renderActive();
 }
 function alignSeries(keys, normalize=false){
   const sets = keys.map(k => filterSeries(k));
@@ -321,11 +350,13 @@ function renderKpis(){
     ['US10Y','美債 10Y',2,'%'], ['T10Y2Y','10Y−2Y 利差',2,'%'], ['GOLD','黃金',0,''], ['WTI','WTI 原油',2,''], ['FEDRATE','Fed 利率',2,'%']
   ];
   const cards = items.map(([k,lbl,dec,suf='']) => {
-    const [v, pct, d] = latestVal(k);
+    let [v, pct, d] = latestVal(k);
+    let notePrefix = '';
+    if(k==='FEDRATE' && v==null){ [v, pct, d] = latestVal('US3M'); notePrefix = '3M 代理 · '; }
     const invWarn = (k==='T10Y2Y' && v!=null && v<0);
     const col = invWarn ? '#dc2626' : (k==='T10Y2Y' ? '#059669' : '');
     const pTxt = pct!=null ? `${pct>=0?'+':''}${pct.toFixed(2)}%` : '';
-    return `<div class="kpi"><div class="lbl">${lbl}</div><div class="val" style="${col?'color:'+col:''}">${v!=null?fmt(v,dec)+suf:'-'}</div><div class="note">${invWarn?'⚠️ 殖利率倒掛':(pTxt?pTxt+' · ':'')}${d||''}</div></div>`;
+    return `<div class="kpi"><div class="lbl">${lbl}</div><div class="val" style="${col?'color:'+col:''}">${v!=null?fmt(v,dec)+suf:'-'}</div><div class="note">${notePrefix}${invWarn?'⚠️ 殖利率倒掛':(pTxt?pTxt+' · ':'')}${d||''}</div></div>`;
   });
   const cbc = P.cbc_steps[P.cbc_steps.length-1][1];
   cards.push(`<div class="kpi"><div class="lbl">台灣重貼現率</div><div class="val">${cbc.toFixed(3)}%</div><div class="note">中央銀行公告</div></div>`);
@@ -334,7 +365,9 @@ function renderKpis(){
 
 function setRange(days){
   curDays = days;
+  customStart = ''; customEnd = '';
   document.querySelectorAll('#rangeBtns button').forEach(b=>b.classList.toggle('active', Number(b.dataset.r)===days));
+  syncDateInputs();
   renderActive();
 }
 function switchTab(t){
@@ -530,12 +563,12 @@ function renderSectors(){
   renderSecPickChart();
   // Normalized rotation lines
   const grp = secs[secLineMkt] || {};
-  const cut = cutoffDate(curDays);
+  const [sBound, eBound] = getDateBounds();
   const palette = ['#dc2626','#2563eb','#059669','#d97706','#7c3aed','#0891b2','#db2777','#4f46e5','#65a30d','#ea580c','#64748b'];
   const entries = Object.entries(grp);
   const dateSet = new Set();
   const filtered = entries.map(([sym, obj]) => {
-    const arr = (obj.pts || []).filter(p => p[0] >= cut);
+    const arr = (obj.pts || []).filter(p => p[0] >= sBound && p[0] <= eBound);
     arr.forEach(p => dateSet.add(p[0]));
     return [obj.label || sym, arr];
   });
@@ -581,9 +614,9 @@ function renderMaDrawdown(){
   const ma20Full = calcSMA(valsFull, 20), ma60Full = calcSMA(valsFull, 60), ma200Full = calcSMA(valsFull, 200);
   let peak = -Infinity;
   const ddFull = valsFull.map(v => { if(v > peak) peak = v; return Number(((v - peak) / peak * 100).toFixed(2)); });
-  const cut = cutoffDate(curDays);
+  const [sBound, eBound] = getDateBounds();
   const idxs = [];
-  for(let i=0;i<full.length;i++) if(full[i][0] >= cut) idxs.push(i);
+  for(let i=0;i<full.length;i++) if(full[i][0] >= sBound && full[i][0] <= eBound) idxs.push(i);
   const dates = idxs.map(i => full[i][0]);
   destroy('ma');
   charts.ma = new Chart(document.getElementById('maChart'), {
@@ -603,8 +636,8 @@ function renderMaDrawdown(){
 }
 function renderInst(){
   const who = document.getElementById('instSel').value;
-  const cut = cutoffDate(curDays);
-  const dates = Object.keys(P.twse_inst || {}).filter(d => d >= cut).sort();
+  const [sBound, eBound] = getDateBounds();
+  const dates = Object.keys(P.twse_inst || {}).filter(d => d >= sBound && d <= eBound).sort();
   const vals = dates.map(d => (P.twse_inst[d]||{})[who] || 0);
   let acc = 0;
   const cum = vals.map(v => (acc += v, Number(acc.toFixed(2))));
@@ -766,6 +799,7 @@ function renderCorrMatrix(){
   document.getElementById('corrB').innerHTML = opts;
   document.getElementById('corrA').value = 'TWII';
   document.getElementById('corrB').value = 'USDTWD';
+  syncDateInputs();
   renderKpis();
   renderActive();
 })();
