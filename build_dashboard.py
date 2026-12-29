@@ -123,6 +123,22 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <div class="chart-wrap sm"><canvas id="instChart"></canvas></div>
     </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">📉 均線（MA20 / MA60 / MA200）與歷史回檔圖</h3>
+        <select id="maSel" onchange="renderMaDrawdown()">
+          <option value="TWII">台股加權 (^TWII)</option>
+          <option value="TW0050">台灣50 (0050.TW)</option>
+          <option value="SPX">S&amp;P 500 (^GSPC)</option>
+          <option value="NDX">Nasdaq (^IXIC)</option>
+          <option value="SOX">費城半導體 (^SOX)</option>
+          <option value="GOLD">黃金期貨 (GC=F)</option>
+          <option value="TLT">美國 20Y 長債 (TLT)</option>
+        </select>
+      </div>
+      <div class="chart-wrap sm" style="margin-bottom:12px;"><canvas id="maChart"></canvas></div>
+      <div class="chart-wrap sm" style="height:175px;"><canvas id="ddChart"></canvas></div>
+    </div>
   </section>
 
   <!-- TAB 2: 類股漲跌幅 -->
@@ -230,6 +246,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <div class="chart-wrap"><canvas id="corrChart"></canvas></div>
     </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h3 style="margin:0;">🔥 跨資產相關係數熱力矩陣（Pearson r，隨上方時間區間動態重算）</h3>
+        <span class="sub">紅＝正相關（同向）｜藍＝負相關（反向避險）｜點擊格子可帶入上方雙軸圖</span>
+      </div>
+      <div style="overflow-x:auto;"><table id="corrMatrix" style="font-size:11.5px;"></table></div>
+    </div>
   </section>
 
   <footer>資料來源：Yahoo Finance、FRED（聖路易聯準銀行）、臺灣證券交易所（BFI82U）、中央銀行公告｜僅供資訊整理，不構成投資建議</footer>
@@ -322,7 +345,7 @@ function switchTab(t){
 }
 function renderActive(){
   if(curTab==='ov') renderOverview();
-  if(curTab==='eq'){ renderEq(); renderInst(); }
+  if(curTab==='eq'){ renderEq(); renderInst(); renderMaDrawdown(); }
   if(curTab==='sec') renderSectors();
   if(curTab==='fx') renderFx();
   if(curTab==='bond') renderBond();
@@ -540,6 +563,44 @@ function renderEq(){
     options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() }
   });
 }
+function calcSMA(arr, n){
+  const out = [];
+  let sum = 0;
+  for(let i=0;i<arr.length;i++){
+    sum += arr[i];
+    if(i >= n) sum -= arr[i-n];
+    out.push(i >= n-1 ? Number((sum/n).toFixed(2)) : null);
+  }
+  return out;
+}
+function renderMaDrawdown(){
+  const key = document.getElementById('maSel').value;
+  const full = P.series[key] || [];
+  if(!full.length) return;
+  const valsFull = full.map(p => p[1]);
+  const ma20Full = calcSMA(valsFull, 20), ma60Full = calcSMA(valsFull, 60), ma200Full = calcSMA(valsFull, 200);
+  let peak = -Infinity;
+  const ddFull = valsFull.map(v => { if(v > peak) peak = v; return Number(((v - peak) / peak * 100).toFixed(2)); });
+  const cut = cutoffDate(curDays);
+  const idxs = [];
+  for(let i=0;i<full.length;i++) if(full[i][0] >= cut) idxs.push(i);
+  const dates = idxs.map(i => full[i][0]);
+  destroy('ma');
+  charts.ma = new Chart(document.getElementById('maChart'), {
+    type:'line', data:{ labels:dates, datasets:[
+      { label:`收盤 (${LABELS[key]||key})`, data:idxs.map(i=>valsFull[i]), borderColor:'#111827', borderWidth:1.6, pointRadius:0 },
+      { label:'MA20 (月線)', data:idxs.map(i=>ma20Full[i]), borderColor:'#2563eb', borderWidth:1.2, pointRadius:0 },
+      { label:'MA60 (季線)', data:idxs.map(i=>ma60Full[i]), borderColor:'#d97706', borderWidth:1.2, pointRadius:0 },
+      { label:'MA200 (年線)', data:idxs.map(i=>ma200Full[i]), borderColor:'#dc2626', borderWidth:1.3, pointRadius:0 }
+    ]}, options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text'),boxWidth:12}}}, scales:baseScales() }
+  });
+  destroy('dd');
+  charts.dd = new Chart(document.getElementById('ddChart'), {
+    type:'line', data:{ labels:dates, datasets:[
+      { label:'距區間高點回檔 Drawdown (%)', data:idxs.map(i=>ddFull[i]), borderColor:'#059669', backgroundColor:'#05966928', fill:true, pointRadius:0 }
+    ]}, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+}
 function renderInst(){
   const who = document.getElementById('instSel').value;
   const cut = cutoffDate(curDays);
@@ -659,6 +720,44 @@ function renderCorr(){
       scales:{ x:{ticks:{color:css('--muted'),maxTicksLimit:10},grid:{color:css('--grid')}}, y:{position:'left',ticks:{color:'#2563eb'},grid:{color:css('--grid')}}, y1:{position:'right',ticks:{color:'#dc2626'},grid:{drawOnChartArea:false}} }
     }
   });
+  renderCorrMatrix();
+}
+function pearsonR(arrA, arrB){
+  const mpB = {}; arrB.forEach(p => mpB[p[0]] = p[1]);
+  const pairs = [];
+  for(const [d, v] of arrA) if(mpB[d] != null && v != null) pairs.push([v, mpB[d]]);
+  if(pairs.length < 5) return null;
+  const mx = pairs.reduce((s,p)=>s+p[0],0)/pairs.length, my = pairs.reduce((s,p)=>s+p[1],0)/pairs.length;
+  let num=0, dx=0, dy=0;
+  for(const [x,y] of pairs){ num+=(x-mx)*(y-my); dx+=(x-mx)**2; dy+=(y-my)**2; }
+  return (dx>0 && dy>0) ? num/Math.sqrt(dx*dy) : 0;
+}
+function pickCorrPair(a, b){
+  document.getElementById('corrA').value = a;
+  document.getElementById('corrB').value = b;
+  renderCorr();
+}
+function renderCorrMatrix(){
+  const keys = ['TWII','SPX','NDX','SOX','USDTWD','DXY','USDJPY','GOLD','WTI','US10Y','TLT','VIX'].filter(k => (P.series[k]||[]).length > 10);
+  const short = { TWII:'台股', SPX:'S&P', NDX:'NDX', SOX:'費半', USDTWD:'USD/TWD', DXY:'DXY', USDJPY:'JPY', GOLD:'黃金', WTI:'WTI', US10Y:'10Y', TLT:'TLT', VIX:'VIX' };
+  const sMap = {}; keys.forEach(k => sMap[k] = filterSeries(k));
+  const bgFor = r => {
+    if(r == null) return 'transparent';
+    const a = Math.min(0.82, Math.abs(r) * 0.78 + 0.08);
+    return r >= 0 ? `rgba(220,38,38,${a.toFixed(2)})` : `rgba(37,99,235,${a.toFixed(2)})`;
+  };
+  let html = '<thead><tr><th></th>' + keys.map(k => `<th style="text-align:center;padding:5px 4px;">${short[k]}</th>`).join('') + '</tr></thead><tbody>';
+  for(const a of keys){
+    html += `<tr><td style="font-weight:600;padding:5px 6px;">${short[a]}</td>`;
+    for(const b of keys){
+      const r = a === b ? 1 : pearsonR(sMap[a], sMap[b]);
+      const fg = r != null && Math.abs(r) >= 0.45 ? '#fff' : css('--text');
+      html += `<td onclick="pickCorrPair('${a}','${b}')" style="cursor:pointer;text-align:center;padding:5px 4px;background:${bgFor(r)};color:${fg};font-weight:${Math.abs(r||0)>=0.6?'700':'400'};">${r!=null?r.toFixed(2):'-'}</td>`;
+    }
+    html += '</tr>';
+  }
+  html += '</tbody>';
+  document.getElementById('corrMatrix').innerHTML = html;
 }
 
 (function init(){
