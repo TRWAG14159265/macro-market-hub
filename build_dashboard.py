@@ -108,13 +108,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="grid-2">
       <div class="card">
-        <h3 style="margin:0 0 8px;">🇹🇼 台股 10 大板塊漲跌幅排行（%）</h3>
-        <div class="chart-wrap"><canvas id="secTwBar"></canvas></div>
+        <h3 style="margin:0 0 8px;">🇹🇼 台股 10 大板塊漲跌幅排行（%）<span class="sub" style="font-weight:400;margin-left:6px;">點擊長條加入下方對比</span></h3>
+        <div class="chart-wrap"><canvas id="secTwBar" style="cursor:pointer;"></canvas></div>
       </div>
       <div class="card">
-        <h3 style="margin:0 0 8px;">🇺🇸 美股 11 大類股 SPDR 漲跌幅排行（%）</h3>
-        <div class="chart-wrap"><canvas id="secUsBar"></canvas></div>
+        <h3 style="margin:0 0 8px;">🇺🇸 美股 11 大類股 SPDR 漲跌幅排行（%）<span class="sub" style="font-weight:400;margin-left:6px;">點擊長條加入下方對比</span></h3>
+        <div class="chart-wrap"><canvas id="secUsBar" style="cursor:pointer;"></canvas></div>
       </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">📈 選取板塊 vs. 大盤基準線（起點 = 100）</h3>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span id="secPickHint" class="sub">點擊上方長條可複選（最多 5 個板塊）</span>
+          <button onclick="clearSecPicks()" style="font-size:12px;padding:4px 9px;">清除選取</button>
+        </div>
+      </div>
+      <div id="secPickPills" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+      <div class="chart-wrap"><canvas id="secPickChart"></canvas></div>
     </div>
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -197,6 +208,7 @@ const LABELS = {
   TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)'
 };
 let curDays = 365, curTab = 'eq', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
+let secPicks = [{ mkt:'TW', sym:'00891.TW' }, { mkt:'US', sym:'XLK' }];
 
 (function(){ const s=localStorage.getItem('mmh_theme')||'light'; document.documentElement.setAttribute('data-theme',s); updateBtn(); })();
 function toggleTheme(){ const n=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'; document.documentElement.setAttribute('data-theme',n); localStorage.setItem('mmh_theme',n); updateBtn(); renderActive(); }
@@ -305,22 +317,93 @@ function calcReturn(pts, period){
   }
   return ref && ref[1] ? Number(((last[1]-ref[1])/ref[1]*100).toFixed(2)) : null;
 }
-function renderSecBar(canvasId, chartKey, groupObj){
+function toggleSecPick(mkt, sym){
+  const idx = secPicks.findIndex(x => x.mkt === mkt && x.sym === sym);
+  if(idx >= 0) secPicks.splice(idx, 1);
+  else if(secPicks.length < 5) secPicks.push({ mkt, sym });
+  renderSecPickChart();
+}
+function clearSecPicks(){ secPicks = []; renderSecPickChart(); }
+function periodCutoffDate(pts, period){
+  if(!pts || !pts.length) return '2000-01-01';
+  const last = pts[pts.length-1][0];
+  if(period === '1D') return pts.length >= 2 ? pts[pts.length-2][0] : last;
+  if(period === 'YTD') return last.slice(0,4) + '-01-01';
+  const daysMap = {'1W':7,'1M':30,'3M':90,'6M':180,'1Y':365};
+  return new Date(new Date(last).getTime() - (daysMap[period]||30)*86400000).toISOString().slice(0,10);
+}
+function renderSecBar(canvasId, chartKey, groupObj, mkt){
   destroy(chartKey);
   const items = Object.entries(groupObj || {}).map(([sym, obj]) => ({
+    sym,
     label: obj.label || sym,
     ret: calcReturn(obj.pts, secPeriod),
   })).filter(x => x.ret != null).sort((a,b) => b.ret - a.ret);
   charts[chartKey] = new Chart(document.getElementById(canvasId), {
     type:'bar',
     data:{ labels:items.map(x=>x.label), datasets:[{ label:`${secPeriod} (%)`, data:items.map(x=>x.ret), backgroundColor:items.map(x=>x.ret>=0?'#dc2626bb':'#059669bb'), borderRadius:3 }] },
-    options:{ indexAxis:'y', responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:css('--muted')},grid:{color:css('--grid')}}, y:{ticks:{color:css('--text')},grid:{display:false}} } }
+    options:{
+      indexAxis:'y', responsive:true, maintainAspectRatio:false,
+      plugins:{legend:{display:false}},
+      onClick: (evt, els) => { if(els && els.length){ const it = items[els[0].index]; if(it) toggleSecPick(mkt, it.sym); } },
+      scales:{ x:{ticks:{color:css('--muted')},grid:{color:css('--grid')}}, y:{ticks:{color:css('--text')},grid:{display:false}} }
+    }
+  });
+}
+function renderSecPickChart(){
+  const secs = P.sectors || { TW:{}, US:{} };
+  const palette = ['#dc2626','#2563eb','#059669','#d97706','#7c3aed'];
+  const pillsEl = document.getElementById('secPickPills');
+  if(pillsEl){
+    pillsEl.innerHTML = secPicks.map((pk, i) => {
+      const lbl = ((secs[pk.mkt]||{})[pk.sym]||{}).label || pk.sym;
+      const flag = pk.mkt === 'TW' ? '🇹🇼' : '🇺🇸';
+      return `<span onclick="toggleSecPick('${pk.mkt}','${pk.sym}')" style="background:${palette[i%palette.length]};color:#fff;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;">${flag} ${lbl} ✕</span>`;
+    }).join('');
+  }
+  destroy('secPick');
+  if(!secPicks.length){
+    document.getElementById('secPickHint').textContent = '請點擊上方長條圖任一類股即可繪製曲線';
+    return;
+  }
+  document.getElementById('secPickHint').textContent = `已選 ${secPicks.length}/5 個板塊｜虛線為大盤基準線（${secPeriod}）`;
+  const hasTw = secPicks.some(p => p.mkt === 'TW');
+  const hasUs = secPicks.some(p => p.mkt === 'US');
+  const refPts = ((secs[secPicks[0].mkt]||{})[secPicks[0].sym]||{}).pts || [];
+  const cut = periodCutoffDate(refPts, secPeriod);
+
+  const seriesList = secPicks.map((pk, i) => {
+    const obj = (secs[pk.mkt]||{})[pk.sym] || {};
+    const arr = (obj.pts || []).filter(p => p[0] >= cut);
+    return { label: `${pk.mkt==='TW'?'TW ':'US '}${obj.label||pk.sym}`, arr, color: palette[i%palette.length], dash: [] };
+  });
+  if(hasTw) seriesList.push({ label:'基準：台股加權 (^TWII)', arr:(P.series.TWII||[]).filter(p=>p[0]>=cut), color:'#4b5563', dash:[5,4] });
+  if(hasUs) seriesList.push({ label:'基準：S&P 500 (^GSPC)', arr:(P.series.SPX||[]).filter(p=>p[0]>=cut), color:'#9ca3af', dash:[3,3] });
+
+  const dateSet = new Set();
+  seriesList.forEach(s => s.arr.forEach(p => dateSet.add(p[0])));
+  const dates = Array.from(dateSet).sort();
+  const datasets = seriesList.map(s => {
+    const mp = {}; s.arr.forEach(p => mp[p[0]] = p[1]);
+    const raw = dates.map(d => mp[d] ?? null);
+    const base = raw.find(v => v != null && v !== 0);
+    return {
+      label: s.label,
+      data: raw.map(v => (v != null && base) ? Number((v / base * 100).toFixed(2)) : null),
+      borderColor: s.color, borderDash: s.dash, borderWidth: s.dash.length ? 1.5 : 2,
+      pointRadius: 0, tension: 0.15, spanGaps: true
+    };
+  });
+  charts.secPick = new Chart(document.getElementById('secPickChart'), {
+    type:'line', data:{ labels:dates, datasets },
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text'),boxWidth:12}}}, scales:baseScales() }
   });
 }
 function renderSectors(){
   const secs = P.sectors || { TW:{}, US:{} };
-  renderSecBar('secTwBar', 'secTw', secs.TW);
-  renderSecBar('secUsBar', 'secUs', secs.US);
+  renderSecBar('secTwBar', 'secTw', secs.TW, 'TW');
+  renderSecBar('secUsBar', 'secUs', secs.US, 'US');
+  renderSecPickChart();
   // Normalized rotation lines
   const grp = secs[secLineMkt] || {};
   const cut = cutoffDate(curDays);
