@@ -64,6 +64,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
   <div class="tabs">
     <button class="active" data-tab="eq" onclick="switchTab('eq')">📈 股市與三大法人</button>
+    <button data-tab="sec" onclick="switchTab('sec')">📊 類股漲跌幅</button>
     <button data-tab="fx" onclick="switchTab('fx')">💱 匯市走勢</button>
     <button data-tab="bond" onclick="switchTab('bond')">🏦 債券殖利率與利差</button>
     <button data-tab="rate" onclick="switchTab('rate')">🏛️ 利率循環比較</button>
@@ -93,7 +94,41 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
   </section>
 
-  <!-- TAB 2: 匯市走勢 -->
+  <!-- TAB 2: 類股漲跌幅 -->
+  <section id="tab-sec" class="hidden">
+    <div class="controls">
+      <span style="font-size:13px;color:var(--muted);">漲跌幅週期：</span>
+      <button class="sp-btn" data-p="1D" onclick="setSecPeriod('1D')">1D</button>
+      <button class="sp-btn" data-p="1W" onclick="setSecPeriod('1W')">1W</button>
+      <button class="sp-btn active" data-p="1M" onclick="setSecPeriod('1M')">1M</button>
+      <button class="sp-btn" data-p="3M" onclick="setSecPeriod('3M')">3M</button>
+      <button class="sp-btn" data-p="6M" onclick="setSecPeriod('6M')">6M</button>
+      <button class="sp-btn" data-p="YTD" onclick="setSecPeriod('YTD')">YTD</button>
+      <button class="sp-btn" data-p="1Y" onclick="setSecPeriod('1Y')">1Y</button>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin:0 0 8px;">🇹🇼 台股 10 大板塊漲跌幅排行（%）</h3>
+        <div class="chart-wrap"><canvas id="secTwBar"></canvas></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px;">🇺🇸 美股 11 大類股 SPDR 漲跌幅排行（%）</h3>
+        <div class="chart-wrap"><canvas id="secUsBar"></canvas></div>
+      </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">類股輪動正規化曲線（起點 = 100）</h3>
+        <div style="display:flex;gap:6px;">
+          <button id="secLineTwBtn" class="active" onclick="setSecLineMkt('TW')">台股板塊</button>
+          <button id="secLineUsBtn" onclick="setSecLineMkt('US')">美股 11 類股</button>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="secLineChart"></canvas></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 匯市走勢 -->
   <section id="tab-fx" class="hidden">
     <div class="card">
       <div class="controls">
@@ -161,7 +196,7 @@ const LABELS = {
   US10Y:'美債 10Y (%)', US2Y:'美債 2Y (%)', US3M:'美債 3M (%)', T10Y2Y:'10Y-2Y 利差 (%)',
   TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)'
 };
-let curDays = 365, curTab = 'eq', fxMode = 'norm', charts = {};
+let curDays = 365, curTab = 'eq', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
 
 (function(){ const s=localStorage.getItem('mmh_theme')||'light'; document.documentElement.setAttribute('data-theme',s); updateBtn(); })();
 function toggleTheme(){ const n=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'; document.documentElement.setAttribute('data-theme',n); localStorage.setItem('mmh_theme',n); updateBtn(); renderActive(); }
@@ -234,15 +269,81 @@ function setRange(days){
 function switchTab(t){
   curTab = t;
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active', b.dataset.tab===t));
-  ['eq','fx','bond','rate','corr'].forEach(id=>document.getElementById('tab-'+id).classList.toggle('hidden', id!==t));
+  ['eq','sec','fx','bond','rate','corr'].forEach(id=>document.getElementById('tab-'+id).classList.toggle('hidden', id!==t));
   renderActive();
 }
 function renderActive(){
   if(curTab==='eq'){ renderEq(); renderInst(); }
+  if(curTab==='sec') renderSectors();
   if(curTab==='fx') renderFx();
   if(curTab==='bond') renderBond();
   if(curTab==='rate') renderRate();
   if(curTab==='corr') renderCorr();
+}
+function setSecPeriod(p){
+  secPeriod = p;
+  document.querySelectorAll('.sp-btn').forEach(b=>b.classList.toggle('active', b.dataset.p===p));
+  renderSectors();
+}
+function setSecLineMkt(m){
+  secLineMkt = m;
+  document.getElementById('secLineTwBtn').classList.toggle('active', m==='TW');
+  document.getElementById('secLineUsBtn').classList.toggle('active', m==='US');
+  renderSectors();
+}
+function calcReturn(pts, period){
+  if(!pts || pts.length < 2) return null;
+  const last = pts[pts.length-1];
+  let ref = pts[0];
+  if(period === '1D'){ ref = pts[pts.length-2]; }
+  else if(period === 'YTD'){ const yr = last[0].slice(0,4); const found = pts.find(x=>x[0].startsWith(yr)); if(found) ref = found; }
+  else {
+    const daysMap = {'1W':7,'1M':30,'3M':90,'6M':180,'1Y':365};
+    const dt = new Date(new Date(last[0]).getTime() - (daysMap[period]||30)*86400000).toISOString().slice(0,10);
+    const found = pts.find(x => x[0] >= dt);
+    if(found) ref = found;
+  }
+  return ref && ref[1] ? Number(((last[1]-ref[1])/ref[1]*100).toFixed(2)) : null;
+}
+function renderSecBar(canvasId, chartKey, groupObj){
+  destroy(chartKey);
+  const items = Object.entries(groupObj || {}).map(([sym, obj]) => ({
+    label: obj.label || sym,
+    ret: calcReturn(obj.pts, secPeriod),
+  })).filter(x => x.ret != null).sort((a,b) => b.ret - a.ret);
+  charts[chartKey] = new Chart(document.getElementById(canvasId), {
+    type:'bar',
+    data:{ labels:items.map(x=>x.label), datasets:[{ label:`${secPeriod} (%)`, data:items.map(x=>x.ret), backgroundColor:items.map(x=>x.ret>=0?'#dc2626bb':'#059669bb'), borderRadius:3 }] },
+    options:{ indexAxis:'y', responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:css('--muted')},grid:{color:css('--grid')}}, y:{ticks:{color:css('--text')},grid:{display:false}} } }
+  });
+}
+function renderSectors(){
+  const secs = P.sectors || { TW:{}, US:{} };
+  renderSecBar('secTwBar', 'secTw', secs.TW);
+  renderSecBar('secUsBar', 'secUs', secs.US);
+  // Normalized rotation lines
+  const grp = secs[secLineMkt] || {};
+  const cut = cutoffDate(curDays);
+  const palette = ['#dc2626','#2563eb','#059669','#d97706','#7c3aed','#0891b2','#db2777','#4f46e5','#65a30d','#ea580c','#64748b'];
+  const entries = Object.entries(grp);
+  const dateSet = new Set();
+  const filtered = entries.map(([sym, obj]) => {
+    const arr = (obj.pts || []).filter(p => p[0] >= cut);
+    arr.forEach(p => dateSet.add(p[0]));
+    return [obj.label || sym, arr];
+  });
+  const dates = Array.from(dateSet).sort();
+  const datasets = filtered.map(([lbl, arr], i) => {
+    const mp = {}; arr.forEach(p => mp[p[0]]=p[1]);
+    const raw = dates.map(d => mp[d] ?? null);
+    const base = raw.find(v => v!=null && v!==0);
+    return { label:lbl, data:raw.map(v => (v!=null && base)?Number((v/base*100).toFixed(2)):null), borderColor:palette[i%palette.length], pointRadius:0, tension:0.15, spanGaps:true };
+  });
+  destroy('secLine');
+  charts.secLine = new Chart(document.getElementById('secLineChart'), {
+    type:'line', data:{ labels:dates, datasets },
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text'),boxWidth:12}}}, scales:baseScales() }
+  });
 }
 
 function renderEq(){

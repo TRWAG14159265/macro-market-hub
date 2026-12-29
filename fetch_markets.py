@@ -32,6 +32,33 @@ YAHOO_SYMBOLS = {
     "TLT": "TLT",
 }
 
+US_SECTOR_ETFS = {
+    "XLK": "科技",
+    "XLF": "金融",
+    "XLV": "醫療保健",
+    "XLE": "能源",
+    "XLI": "工業",
+    "XLP": "必需消費(食品)",
+    "XLY": "非必需消費",
+    "XLB": "原物料",
+    "XLRE": "房地產",
+    "XLU": "公用事業",
+    "XLC": "通訊服務",
+}
+
+TW_SECTOR_PROXIES = {
+    "0052.TW": "科技(0052)",
+    "00891.TW": "半導體(00891)",
+    "0055.TW": "金融(0055)",
+    "1216.TW": "食品(統一)",
+    "2603.TW": "航運(長榮)",
+    "2002.TW": "鋼鐵(中鋼)",
+    "1301.TW": "塑化(台塑)",
+    "2412.TW": "電信(中華電)",
+    "2501.TW": "營建(國建)",
+    "1101.TW": "水泥(台泥)",
+}
+
 FRED_SERIES = {
     "US10Y": "DGS10",
     "US2Y": "DGS2",
@@ -338,6 +365,24 @@ def main() -> int:
     elif (out_dir / "twse_inst.json").exists():
         twse_cache = json.loads((out_dir / "twse_inst.json").read_text(encoding="utf-8"))
 
+    # Fetch US 11 SPDR sectors & TW 10 sector proxies (compact: last 3 years daily is plenty for YTD/1Y/3Y & keeps HTML small)
+    sectors: dict[str, dict] = {"US": {}, "TW": {}}
+    sec_years = min(args.years, 5)
+    for sym, label in US_SECTOR_ETFS.items():
+        try:
+            pts = fetch_yahoo(sym, years=sec_years)
+            sectors["US"][sym] = {"label": label, "pts": pts}
+            print(f"[OK] Sector US {sym} ({label}): {len(pts)} pts")
+        except Exception as exc:
+            print(f"[WARN] Sector US {sym}: {exc}")
+    for sym, label in TW_SECTOR_PROXIES.items():
+        try:
+            pts = fetch_yahoo(sym, years=sec_years)
+            sectors["TW"][sym] = {"label": label, "pts": pts}
+            print(f"[OK] Sector TW {sym} ({label}): {len(pts)} pts")
+        except Exception as exc:
+            print(f"[WARN] Sector TW {sym}: {exc}")
+
     # Build step-series for CBC discount rate aligned with latest date
     latest_d = date.today().isoformat()
     cbc_steps = [[d, r] for d, r in CBC_DISCOUNT_HISTORY] + [[latest_d, CBC_DISCOUNT_HISTORY[-1][1]]]
@@ -345,6 +390,7 @@ def main() -> int:
     payload = {
         "updated_at": time.strftime("%Y-%m-%d %H:%M TST", time.gmtime(time.time() + 8 * 3600)),
         "series": series,
+        "sectors": sectors,
         "cbc_steps": cbc_steps,
         "twse_inst": twse_cache,
     }
