@@ -65,7 +65,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="tabs">
     <button class="active" data-tab="eq" onclick="switchTab('eq')">📈 股市與三大法人</button>
     <button data-tab="sec" onclick="switchTab('sec')">📊 類股漲跌幅</button>
-    <button data-tab="fx" onclick="switchTab('fx')">💱 匯市走勢</button>
+    <button data-tab="fx" onclick="switchTab('fx')">💱 匯市與原物料</button>
     <button data-tab="bond" onclick="switchTab('bond')">🏦 債券殖利率與利差</button>
     <button data-tab="rate" onclick="switchTab('rate')">🏛️ 利率循環比較</button>
     <button data-tab="corr" onclick="switchTab('corr')">🔀 跨資產連動對比</button>
@@ -152,6 +152,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card"><h3 style="margin:0 0 8px;">USD/JPY</h3><div class="chart-wrap sm"><canvas id="jpyChart"></canvas></div></div>
       <div class="card"><h3 style="margin:0 0 8px;">EUR/USD</h3><div class="chart-wrap sm"><canvas id="eurChart"></canvas></div></div>
     </div>
+    <div class="grid-2">
+      <div class="card"><h3 style="margin:0 0 8px;">🥇 黃金期貨（GC=F，USD/oz）</h3><div class="chart-wrap sm"><canvas id="goldChart"></canvas></div></div>
+      <div class="card"><h3 style="margin:0 0 8px;">🛢️ 原油期貨（WTI vs. 布蘭特，USD/bbl）</h3><div class="chart-wrap sm"><canvas id="oilChart"></canvas></div></div>
+    </div>
   </section>
 
   <!-- TAB 3: 債券殖利率與利差 -->
@@ -205,7 +209,8 @@ const LABELS = {
   TWII:'台股加權 (^TWII)', TW0050:'台灣50 (0050.TW)', SPX:'S&P 500', NDX:'Nasdaq', SOX:'費城半導體',
   USDTWD:'USD/TWD', DXY:'美元指數 (DXY)', USDJPY:'USD/JPY', EURUSD:'EUR/USD',
   US10Y:'美債 10Y (%)', US2Y:'美債 2Y (%)', US3M:'美債 3M (%)', T10Y2Y:'10Y-2Y 利差 (%)',
-  TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)'
+  TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)',
+  GOLD:'黃金期貨 (GC=F)', WTI:'WTI 原油 (CL=F)', BRENT:'布蘭特原油 (BZ=F)'
 };
 let curDays = 365, curTab = 'eq', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
 let secPicks = [{ mkt:'TW', sym:'00891.TW' }, { mkt:'US', sym:'XLK' }];
@@ -259,7 +264,7 @@ function renderKpis(){
   const items = [
     ['TWII','台股加權',0], ['SPX','S&P 500',1], ['SOX','費半',1],
     ['USDTWD','USD/TWD',3], ['DXY','美元指數',2],
-    ['US10Y','美債 10Y',2,'%'], ['T10Y2Y','10Y−2Y 利差',2,'%'], ['FEDRATE','Fed 利率',2,'%']
+    ['US10Y','美債 10Y',2,'%'], ['T10Y2Y','10Y−2Y 利差',2,'%'], ['GOLD','黃金',0,''], ['WTI','WTI 原油',2,''], ['FEDRATE','Fed 利率',2,'%']
   ];
   const cards = items.map(([k,lbl,dec,suf='']) => {
     const [v, pct, d] = latestVal(k);
@@ -483,6 +488,13 @@ function renderFx(){
   const jpy = filterSeries('USDJPY'), eur = filterSeries('EURUSD');
   destroy('jpy'); charts.jpy = new Chart(document.getElementById('jpyChart'), { type:'line', data:{ labels:jpy.map(x=>x[0]), datasets:[{ label:'USD/JPY', data:jpy.map(x=>x[1]), borderColor:'#059669', pointRadius:0 }] }, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() } });
   destroy('eur'); charts.eur = new Chart(document.getElementById('eurChart'), { type:'line', data:{ labels:eur.map(x=>x[0]), datasets:[{ label:'EUR/USD', data:eur.map(x=>x[1]), borderColor:'#7c3aed', pointRadius:0 }] }, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() } });
+  const gold = filterSeries('GOLD');
+  destroy('gold'); charts.gold = new Chart(document.getElementById('goldChart'), { type:'line', data:{ labels:gold.map(x=>x[0]), datasets:[{ label:'黃金 (GC=F)', data:gold.map(x=>x[1]), borderColor:'#d97706', backgroundColor:'#d9770622', fill:true, pointRadius:0 }] }, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() } });
+  const { dates: oDates, data: oData } = alignSeries(['WTI','BRENT'], false);
+  destroy('oil'); charts.oil = new Chart(document.getElementById('oilChart'), { type:'line', data:{ labels:oDates, datasets:[
+    { label:'WTI 原油 (CL=F)', data:oData[0], borderColor:'#2563eb', pointRadius:0, spanGaps:true },
+    { label:'布蘭特原油 (BZ=F)', data:oData[1], borderColor:'#dc2626', pointRadius:0, spanGaps:true }
+  ] }, options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() } });
 }
 function renderBond(){
   const keys = ['US10Y','US2Y','US3M'], cols = ['#dc2626','#2563eb','#059669'];

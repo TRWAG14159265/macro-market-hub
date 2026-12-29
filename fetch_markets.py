@@ -30,6 +30,9 @@ YAHOO_SYMBOLS = {
     "USDJPY": "JPY=X",
     "EURUSD": "EURUSD=X",
     "TLT": "TLT",
+    "GOLD": "GC=F",
+    "WTI": "CL=F",
+    "BRENT": "BZ=F",
 }
 
 US_SECTOR_ETFS = {
