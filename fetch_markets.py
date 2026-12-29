@@ -157,7 +157,8 @@ def fetch_twse_bfi82u_day(d: date) -> dict | None:
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=20) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
-    if payload.get("stat") != "OK" or not payload.get("data"):
+    # Strict date check: never save redirected data from a different date
+    if payload.get("stat") != "OK" or not payload.get("data") or str(payload.get("date", "")) != ds:
         return None
     foreign = 0.0
     trust = 0.0
@@ -184,7 +185,42 @@ def fetch_twse_bfi82u_day(d: date) -> dict | None:
     }
 
 
-def update_twse_inst(cache_path: Path, lookback_days: int = 120, sleep_sec: float = 1.5) -> dict:
+def fetch_finmind_inst(start_date: str) -> dict:
+    """Batch fetch Taiwan market-wide institutional investors (1 request, no API key needed)."""
+    url = (
+        f"https://api.finmindtrade.com/api/v4/data"
+        f"?dataset=TaiwanStockTotalInstitutionalInvestors&start_date={start_date}"
+    )
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    rows = payload.get("data") or []
+    by_date: dict[str, dict[str, float]] = {}
+    for r in rows:
+        ds = str(r.get("date") or "").strip()
+        nm = str(r.get("name") or "").strip()
+        if not ds or nm == "total":
+            continue
+        try:
+            diff_yi = (float(r.get("buy") or 0) - float(r.get("sell") or 0)) / 1e8
+        except Exception:
+            continue
+        rec = by_date.setdefault(ds, {"foreign": 0.0, "trust": 0.0, "dealer": 0.0, "total": 0.0})
+        if "Foreign" in nm:
+            rec["foreign"] += diff_yi
+        elif "Investment_Trust" in nm:
+            rec["trust"] += diff_yi
+        elif "Dealer" in nm:
+            rec["dealer"] += diff_yi
+    out = {}
+    for ds in sorted(by_date.keys()):
+        r = by_date[ds]
+        f, t, dl = round(r["foreign"], 2), round(r["trust"], 2), round(r["dealer"], 2)
+        out[ds] = {"foreign": f, "trust": t, "dealer": dl, "total": round(f + t + dl, 2)}
+    return out
+
+
+def update_twse_inst(cache_path: Path, lookback_days: int = 365, sleep_sec: float = 1.5) -> dict:
     if cache_path.exists():
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
     else:
@@ -192,7 +228,20 @@ def update_twse_inst(cache_path: Path, lookback_days: int = 120, sleep_sec: floa
 
     today = date.today()
     start_d = today - timedelta(days=lookback_days)
-    # Fetch most recent days FIRST so latest institutional data is always populated
+
+    # Primary: FinMind batch API (1 HTTP request, exact historical values)
+    try:
+        fm = fetch_finmind_inst(start_d.isoformat())
+        if fm:
+            cache.update(fm)
+            cache_sorted = {k: cache[k] for k in sorted(cache.keys())}
+            cache_path.write_text(json.dumps(cache_sorted, ensure_ascii=False), encoding="utf-8")
+            print(f"[OK] FinMind 三大法人：{len(cache_sorted)} 交易日（本次取得 {len(fm)} 日）")
+            return cache_sorted
+    except Exception as exc:
+        print(f"  [WARN] FinMind fallback to TWSE: {exc}")
+
+    # Fallback: TWSE BFI82U with strict payload['date'] check
     cur = today
     fetched = 0
     consecutive_3xx = 0
@@ -212,7 +261,7 @@ def update_twse_inst(cache_path: Path, lookback_days: int = 120, sleep_sec: floa
                     if "307" in msg or "308" in msg or "429" in msg:
                         consecutive_3xx += 1
                         if consecutive_3xx >= 4:
-                            print("  [STOP] TWSE 連續限流（307/308），已先停止並保留已抓到的資料；稍後重跑會自動續抓。")
+                            print("  [STOP] TWSE 連續限流（307/308），已先停止並保留已抓到的資料。")
                             break
                         time.sleep(3.0)
                 if sleep_sec > 0:
