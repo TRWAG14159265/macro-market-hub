@@ -1,0 +1,45 @@
+name: Daily Macro & Market Sync
+
+on:
+  schedule:
+    # UTC 12:00 = 台灣時間週一至週五 20:00（台股與法人資料已完整公布）
+    - cron: '0 12 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      twse_days:
+        description: 'TWSE 三大法人回抓天數（平日更新填 14，首次回補可填 365）'
+        required: false
+        default: '14'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch market, FX, bond, rate & TWSE institutional data
+        run: python fetch_markets.py --years 10 --twse-days "${{ github.event.inputs.twse_days || '14' }}"
+
+      - name: Rebuild dashboard
+        run: python build_dashboard.py
+
+      - name: Commit & push updated dashboard
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/twse_inst.json data/market_data.json data/dashboard.html docs/index.html
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: daily macro market update"
+            git push
+          fi

@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Build interactive 台美股・匯・債・利率 總經與市場分析網站.
+
+Reads data/market_data.json produced by fetch_markets.py.
+Outputs data/dashboard.html & docs/index.html.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台美股・匯・債・利率 總經與市場分析</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='88'%3E%F0%9F%92%B9%3C/text%3E%3C/svg%3E" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    :root { --bg:#f4f6f9;--surface:#fff;--surface2:#f8fafc;--border:#e5e7eb;--text:#111827;--muted:#6b7280;--accent:#2563eb;--grid:rgba(15,23,42,.08);--up:#dc2626;--down:#059669; }
+    html[data-theme="dark"] { --bg:#0b1120;--surface:#111827;--surface2:#1e293b;--border:#263348;--text:#f3f4f6;--muted:#9ca3af;--accent:#60a5fa;--grid:rgba(148,163,184,.16);--up:#f87171;--down:#34d399; }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:'Segoe UI','Microsoft JhengHei',system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+    .wrap{max-width:1280px;margin:0 auto;padding:18px 16px 40px}
+    header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+    h1{margin:0;font-size:24px}.sub{font-size:12.5px;color:var(--muted);margin-top:2px}
+    .tabs,.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+    .tabs{border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:14px}
+    button,select{font:inherit;font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+    button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+    .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+    .kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+    .kpi .lbl,.kpi .note{font-size:11.5px;color:var(--muted)}.kpi .val{font-size:19px;font-weight:700;margin:2px 0}
+    .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:16px}
+    .grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:16px}
+    .chart-wrap{position:relative;height:340px;width:100%}.chart-wrap.sm{height:270px}
+    .hidden{display:none !important}
+    footer{text-align:center;font-size:12px;color:var(--muted);margin-top:16px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>💹 台美股・匯・債・利率 總經與市場分析</h1>
+      <div class="sub" id="subTitle"></div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <div id="rangeBtns" style="display:flex;gap:4px;">
+        <button data-r="90" onclick="setRange(90)">3M</button>
+        <button data-r="180" onclick="setRange(180)">6M</button>
+        <button data-r="365" class="active" onclick="setRange(365)">1Y</button>
+        <button data-r="1095" onclick="setRange(1095)">3Y</button>
+        <button data-r="1825" onclick="setRange(1825)">5Y</button>
+        <button data-r="9999" onclick="setRange(9999)">10Y</button>
+      </div>
+      <button id="themeBtn" onclick="toggleTheme()">🌙 深色</button>
+    </div>
+  </header>
+
+  <div class="kpi-grid" id="kpiGrid"></div>
+
+  <div class="tabs">
+    <button class="active" data-tab="eq" onclick="switchTab('eq')">📈 股市與三大法人</button>
+    <button data-tab="fx" onclick="switchTab('fx')">💱 匯市走勢</button>
+    <button data-tab="bond" onclick="switchTab('bond')">🏦 債券殖利率與利差</button>
+    <button data-tab="rate" onclick="switchTab('rate')">🏛️ 利率循環比較</button>
+    <button data-tab="corr" onclick="switchTab('corr')">🔀 跨資產連動對比</button>
+  </div>
+
+  <!-- TAB 1: 股市與三大法人 -->
+  <section id="tab-eq">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">台美股市指數正規化走勢（區間起點 = 100）</h3>
+        <span class="sub">^TWII / 0050.TW / S&amp;P 500 / Nasdaq / 費半</span>
+      </div>
+      <div class="chart-wrap"><canvas id="eqChart"></canvas></div>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <h3 style="margin:0;">台股三大法人買賣超（億元）</h3>
+        <select id="instSel" onchange="renderInst()">
+          <option value="foreign">外資及陸資（柱狀＋累計）</option>
+          <option value="trust">投信（柱狀＋累計）</option>
+          <option value="dealer">自營商（柱狀＋累計）</option>
+          <option value="total">三大法人合計（柱狀＋累計）</option>
+        </select>
+      </div>
+      <div class="chart-wrap sm"><canvas id="instChart"></canvas></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: 匯市走勢 -->
+  <section id="tab-fx" class="hidden">
+    <div class="card">
+      <div class="controls">
+        <button id="fxNormBtn" class="active" onclick="setFxMode('norm')">正規化比較（起點=100）</button>
+        <button id="fxRawBtn" onclick="setFxMode('raw')">原始匯率（USD/TWD）</button>
+      </div>
+      <div class="chart-wrap"><canvas id="fxChart"></canvas></div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><h3 style="margin:0 0 8px;">USD/JPY</h3><div class="chart-wrap sm"><canvas id="jpyChart"></canvas></div></div>
+      <div class="card"><h3 style="margin:0 0 8px;">EUR/USD</h3><div class="chart-wrap sm"><canvas id="eurChart"></canvas></div></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 債券殖利率與利差 -->
+  <section id="tab-bond" class="hidden">
+    <div class="card">
+      <h3 style="margin:0 0 8px;">美國公債殖利率（10Y / 2Y / 3M，%）</h3>
+      <div class="chart-wrap"><canvas id="yieldChart"></canvas></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin:0 0 8px;">10Y − 2Y 利差（&lt; 0% 為倒掛警戒區）</h3>
+        <div class="chart-wrap sm"><canvas id="spreadChart"></canvas></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px;">美國 20Y 長債 ETF（TLT）</h3>
+        <div class="chart-wrap sm"><canvas id="tltChart"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: 利率循環比較 -->
+  <section id="tab-rate" class="hidden">
+    <div class="card">
+      <h3 style="margin:0 0 8px;">Fed 聯邦資金利率 vs. 台灣央行重貼現率（%）</h3>
+      <div class="chart-wrap"><canvas id="rateChart"></canvas></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;">台美利差（Fed − 台灣重貼現率，%）</h3>
+      <div class="chart-wrap sm"><canvas id="rateDiffChart"></canvas></div>
+    </div>
+  </section>
+
+  <!-- TAB 5: 跨資產連動對比 -->
+  <section id="tab-corr" class="hidden">
+    <div class="card">
+      <div class="controls">
+        <select id="corrA" onchange="renderCorr()"></select>
+        <span style="color:var(--muted);">vs.</span>
+        <select id="corrB" onchange="renderCorr()"></select>
+        <span id="corrBadge" style="font-weight:700;margin-left:8px;"></span>
+      </div>
+      <div class="chart-wrap"><canvas id="corrChart"></canvas></div>
+    </div>
+  </section>
+
+  <footer>資料來源：Yahoo Finance、FRED（聖路易聯準銀行）、臺灣證券交易所（BFI82U）、中央銀行公告｜僅供資訊整理，不構成投資建議</footer>
+</div>
+<script>
+const P = __PAYLOAD__;
+const LABELS = {
+  TWII:'台股加權 (^TWII)', TW0050:'台灣50 (0050.TW)', SPX:'S&P 500', NDX:'Nasdaq', SOX:'費城半導體',
+  USDTWD:'USD/TWD', DXY:'美元指數 (DXY)', USDJPY:'USD/JPY', EURUSD:'EUR/USD',
+  US10Y:'美債 10Y (%)', US2Y:'美債 2Y (%)', US3M:'美債 3M (%)', T10Y2Y:'10Y-2Y 利差 (%)',
+  TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)'
+};
+let curDays = 365, curTab = 'eq', fxMode = 'norm', charts = {};
+
+(function(){ const s=localStorage.getItem('mmh_theme')||'light'; document.documentElement.setAttribute('data-theme',s); updateBtn(); })();
+function toggleTheme(){ const n=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'; document.documentElement.setAttribute('data-theme',n); localStorage.setItem('mmh_theme',n); updateBtn(); renderActive(); }
+function updateBtn(){ document.getElementById('themeBtn').textContent=document.documentElement.getAttribute('data-theme')==='dark'?'☀️ 淺色':'🌙 深色'; }
+function css(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function fmt(n,d=2){ return n==null?'-':Number(n).toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d}); }
+function destroy(k){ if(charts[k]){ charts[k].destroy(); charts[k]=null; } }
+function baseScales(){ return {x:{ticks:{color:css('--muted'),maxTicksLimit:10},grid:{color:css('--grid')}},y:{ticks:{color:css('--muted')},grid:{color:css('--grid')}}}; }
+
+function cutoffDate(days){
+  if(days >= 9000) return '2000-01-01';
+  const dt = new Date(Date.now() - days * 86400000);
+  return dt.toISOString().slice(0, 10);
+}
+function filterSeries(key, days=curDays){
+  const cut = cutoffDate(days);
+  return (P.series[key] || []).filter(p => p[0] >= cut);
+}
+function alignSeries(keys, normalize=false){
+  const sets = keys.map(k => filterSeries(k));
+  const dateSet = new Set();
+  sets.forEach(arr => arr.forEach(p => dateSet.add(p[0])));
+  const dates = Array.from(dateSet).sort();
+  const maps = sets.map(arr => { const m={}; arr.forEach(p => m[p[0]]=p[1]); return m; });
+  const data = keys.map((k, i) => {
+    const raw = dates.map(d => maps[i][d] ?? null);
+    if(!normalize) return raw;
+    const base = raw.find(v => v != null && v !== 0);
+    return raw.map(v => (v != null && base) ? Number((v / base * 100).toFixed(2)) : null);
+  });
+  return { dates, data };
+}
+function latestVal(key){
+  const arr = P.series[key] || [];
+  if(!arr.length) return [null, null];
+  const last = arr[arr.length-1], prev = arr.length>1 ? arr[arr.length-2] : null;
+  const pct = prev && prev[1] ? ((last[1]-prev[1])/prev[1]*100) : null;
+  return [last[1], pct, last[0]];
+}
+function cbcOnDate(dStr){
+  let r = P.cbc_steps[0][1];
+  for(const [d, v] of P.cbc_steps){ if(d <= dStr) r = v; }
+  return r;
+}
+
+function renderKpis(){
+  document.getElementById('subTitle').textContent = `最後更新：${P.updated_at}｜台美股市・匯市・美債殖利率・央行利率（10 年歷史＋三大法人）`;
+  const items = [
+    ['TWII','台股加權',0], ['SPX','S&P 500',1], ['SOX','費半',1],
+    ['USDTWD','USD/TWD',3], ['DXY','美元指數',2],
+    ['US10Y','美債 10Y',2,'%'], ['T10Y2Y','10Y−2Y 利差',2,'%'], ['FEDRATE','Fed 利率',2,'%']
+  ];
+  const cards = items.map(([k,lbl,dec,suf='']) => {
+    const [v, pct, d] = latestVal(k);
+    const invWarn = (k==='T10Y2Y' && v!=null && v<0);
+    const col = invWarn ? '#dc2626' : (k==='T10Y2Y' ? '#059669' : '');
+    const pTxt = pct!=null ? `${pct>=0?'+':''}${pct.toFixed(2)}%` : '';
+    return `<div class="kpi"><div class="lbl">${lbl}</div><div class="val" style="${col?'color:'+col:''}">${v!=null?fmt(v,dec)+suf:'-'}</div><div class="note">${invWarn?'⚠️ 殖利率倒掛':(pTxt?pTxt+' · ':'')}${d||''}</div></div>`;
+  });
+  const cbc = P.cbc_steps[P.cbc_steps.length-1][1];
+  cards.push(`<div class="kpi"><div class="lbl">台灣重貼現率</div><div class="val">${cbc.toFixed(3)}%</div><div class="note">中央銀行公告</div></div>`);
+  document.getElementById('kpiGrid').innerHTML = cards.join('');
+}
+
+function setRange(days){
+  curDays = days;
+  document.querySelectorAll('#rangeBtns button').forEach(b=>b.classList.toggle('active', Number(b.dataset.r)===days));
+  renderActive();
+}
+function switchTab(t){
+  curTab = t;
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active', b.dataset.tab===t));
+  ['eq','fx','bond','rate','corr'].forEach(id=>document.getElementById('tab-'+id).classList.toggle('hidden', id!==t));
+  renderActive();
+}
+function renderActive(){
+  if(curTab==='eq'){ renderEq(); renderInst(); }
+  if(curTab==='fx') renderFx();
+  if(curTab==='bond') renderBond();
+  if(curTab==='rate') renderRate();
+  if(curTab==='corr') renderCorr();
+}
+
+function renderEq(){
+  const keys = ['TWII','TW0050','SPX','NDX','SOX'];
+  const cols = ['#dc2626','#f97316','#2563eb','#059669','#7c3aed'];
+  const { dates, data } = alignSeries(keys, true);
+  destroy('eq');
+  charts.eq = new Chart(document.getElementById('eqChart'), {
+    type:'line', data:{ labels:dates, datasets:keys.map((k,i)=>({ label:LABELS[k], data:data[i], borderColor:cols[i], pointRadius:0, tension:0.15, spanGaps:true })) },
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+}
+function renderInst(){
+  const who = document.getElementById('instSel').value;
+  const cut = cutoffDate(curDays);
+  const dates = Object.keys(P.twse_inst || {}).filter(d => d >= cut).sort();
+  const vals = dates.map(d => (P.twse_inst[d]||{})[who] || 0);
+  let acc = 0;
+  const cum = vals.map(v => (acc += v, Number(acc.toFixed(2))));
+  destroy('inst');
+  charts.inst = new Chart(document.getElementById('instChart'), {
+    type:'bar',
+    data:{ labels:dates, datasets:[
+      { label:'單日買賣超 (億)', yAxisID:'y', data:vals, backgroundColor:vals.map(v=>v>=0?'#dc2626aa':'#059669aa'), borderRadius:2 },
+      { type:'line', label:'區間累計 (億)', yAxisID:'y1', data:cum, borderColor:'#2563eb', pointRadius:0, tension:0.2 }
+    ]},
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{labels:{color:css('--text')}}},
+      scales:{ x:{ticks:{color:css('--muted'),maxTicksLimit:10},grid:{color:css('--grid')}}, y:{position:'left',ticks:{color:css('--muted')},grid:{color:css('--grid')}}, y1:{position:'right',ticks:{color:'#2563eb'},grid:{drawOnChartArea:false}} }
+    }
+  });
+}
+function setFxMode(m){
+  fxMode = m;
+  document.getElementById('fxNormBtn').classList.toggle('active', m==='norm');
+  document.getElementById('fxRawBtn').classList.toggle('active', m==='raw');
+  renderFx();
+}
+function renderFx(){
+  destroy('fx');
+  if(fxMode === 'norm'){
+    const keys = ['USDTWD','DXY','USDJPY','EURUSD'], cols = ['#dc2626','#2563eb','#059669','#7c3aed'];
+    const { dates, data } = alignSeries(keys, true);
+    charts.fx = new Chart(document.getElementById('fxChart'), {
+      type:'line', data:{ labels:dates, datasets:keys.map((k,i)=>({ label:LABELS[k], data:data[i], borderColor:cols[i], pointRadius:0, spanGaps:true })) },
+      options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() }
+    });
+  } else {
+    const arr = filterSeries('USDTWD');
+    charts.fx = new Chart(document.getElementById('fxChart'), {
+      type:'line', data:{ labels:arr.map(x=>x[0]), datasets:[{ label:'USD/TWD', data:arr.map(x=>x[1]), borderColor:'#dc2626', pointRadius:0 }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:css('--text')}}}, scales:baseScales() }
+    });
+  }
+  const jpy = filterSeries('USDJPY'), eur = filterSeries('EURUSD');
+  destroy('jpy'); charts.jpy = new Chart(document.getElementById('jpyChart'), { type:'line', data:{ labels:jpy.map(x=>x[0]), datasets:[{ label:'USD/JPY', data:jpy.map(x=>x[1]), borderColor:'#059669', pointRadius:0 }] }, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() } });
+  destroy('eur'); charts.eur = new Chart(document.getElementById('eurChart'), { type:'line', data:{ labels:eur.map(x=>x[0]), datasets:[{ label:'EUR/USD', data:eur.map(x=>x[1]), borderColor:'#7c3aed', pointRadius:0 }] }, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() } });
+}
+function renderBond(){
+  const keys = ['US10Y','US2Y','US3M'], cols = ['#dc2626','#2563eb','#059669'];
+  const { dates, data } = alignSeries(keys, false);
+  destroy('yield');
+  charts.yield = new Chart(document.getElementById('yieldChart'), {
+    type:'line', data:{ labels:dates, datasets:keys.map((k,i)=>({ label:LABELS[k], data:data[i], borderColor:cols[i], pointRadius:0, spanGaps:true })) },
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+  const sp = filterSeries('T10Y2Y');
+  destroy('spread');
+  charts.spread = new Chart(document.getElementById('spreadChart'), {
+    type:'line', data:{ labels:sp.map(x=>x[0]), datasets:[
+      { label:'10Y−2Y (%)', data:sp.map(x=>x[1]), borderColor:'#dc2626', backgroundColor:'#dc262622', fill:true, pointRadius:0 },
+      { label:'0% 基準線', data:sp.map(()=>0), borderColor:'#6b7280', borderDash:[4,4], pointRadius:0 }
+    ]}, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+  const tlt = filterSeries('TLT');
+  destroy('tlt');
+  charts.tlt = new Chart(document.getElementById('tltChart'), {
+    type:'line', data:{ labels:tlt.map(x=>x[0]), datasets:[{ label:'TLT', data:tlt.map(x=>x[1]), borderColor:'#2563eb', pointRadius:0 }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:baseScales() }
+  });
+}
+function renderRate(){
+  let fed = filterSeries('FEDRATE');
+  let fedLabel = 'Fed 聯邦資金利率 (%)';
+  if(!fed.length){ fed = filterSeries('US3M'); fedLabel = '美國 3M 國庫券殖利率（Fed 代理指標 %）'; }
+  const dates = fed.map(x=>x[0]);
+  const fedV = fed.map(x=>x[1]);
+  const cbcV = dates.map(d => cbcOnDate(d));
+  const diff = fedV.map((v,i) => Number((v - cbcV[i]).toFixed(3)));
+  destroy('rate');
+  charts.rate = new Chart(document.getElementById('rateChart'), {
+    type:'line', data:{ labels:dates, datasets:[
+      { label:fedLabel, data:fedV, borderColor:'#2563eb', pointRadius:0 },
+      { label:'台灣央行重貼現率 (%)', data:cbcV, borderColor:'#dc2626', stepped:true, pointRadius:0 }
+    ]}, options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+  destroy('rateDiff');
+  charts.rateDiff = new Chart(document.getElementById('rateDiffChart'), {
+    type:'line', data:{ labels:dates, datasets:[{ label:'美利率 − 台灣重貼現率 (%)', data:diff, borderColor:'#7c3aed', backgroundColor:'#7c3aed22', fill:true, pointRadius:0 }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:css('--text')}}}, scales:baseScales() }
+  });
+}
+function renderCorr(){
+  const a = document.getElementById('corrA').value, b = document.getElementById('corrB').value;
+  const { dates, data } = alignSeries([a, b], false);
+  const pairs = [];
+  for(let i=0;i<dates.length;i++) if(data[0][i]!=null && data[1][i]!=null) pairs.push([data[0][i], data[1][i]]);
+  let rTxt = 'r = -';
+  if(pairs.length > 5){
+    const mx = pairs.reduce((s,p)=>s+p[0],0)/pairs.length, my = pairs.reduce((s,p)=>s+p[1],0)/pairs.length;
+    let num=0, dx=0, dy=0;
+    for(const [x,y] of pairs){ num+=(x-mx)*(y-my); dx+=(x-mx)**2; dy+=(y-my)**2; }
+    const r = (dx>0 && dy>0) ? num/Math.sqrt(dx*dy) : 0;
+    rTxt = `相關係數 r = ${r.toFixed(3)}（n=${pairs.length}）`;
+  }
+  document.getElementById('corrBadge').textContent = rTxt;
+  destroy('corr');
+  charts.corr = new Chart(document.getElementById('corrChart'), {
+    type:'line', data:{ labels:dates, datasets:[
+      { label:LABELS[a], yAxisID:'y', data:data[0], borderColor:'#2563eb', pointRadius:0, spanGaps:true },
+      { label:LABELS[b], yAxisID:'y1', data:data[1], borderColor:'#dc2626', pointRadius:0, spanGaps:true }
+    ]}, options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false}, plugins:{legend:{position:'bottom',labels:{color:css('--text')}}},
+      scales:{ x:{ticks:{color:css('--muted'),maxTicksLimit:10},grid:{color:css('--grid')}}, y:{position:'left',ticks:{color:'#2563eb'},grid:{color:css('--grid')}}, y1:{position:'right',ticks:{color:'#dc2626'},grid:{drawOnChartArea:false}} }
+    }
+  });
+}
+
+(function init(){
+  const opts = Object.entries(LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+  document.getElementById('corrA').innerHTML = opts;
+  document.getElementById('corrB').innerHTML = opts;
+  document.getElementById('corrA').value = 'TWII';
+  document.getElementById('corrB').value = 'USDTWD';
+  renderKpis();
+  renderActive();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def main() -> int:
+    src = Path("data/market_data.json")
+    if not src.exists():
+        raise SystemExit("找不到 data/market_data.json，請先執行 python fetch_markets.py")
+    payload = src.read_text(encoding="utf-8")
+    html = HTML_TEMPLATE.replace("__PAYLOAD__", payload)
+    Path("data").mkdir(exist_ok=True)
+    Path("docs").mkdir(exist_ok=True)
+    Path("data/dashboard.html").write_text(html, encoding="utf-8")
+    Path("docs/index.html").write_text(html, encoding="utf-8")
+    print(f"[OK] data/dashboard.html & docs/index.html ({len(html)/1024:.1f} KB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
