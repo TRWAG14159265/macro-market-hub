@@ -63,7 +63,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="kpi-grid" id="kpiGrid"></div>
 
   <div class="tabs">
-    <button class="active" data-tab="eq" onclick="switchTab('eq')">📈 股市與三大法人</button>
+    <button class="active" data-tab="ov" onclick="switchTab('ov')">📌 市場總覽</button>
+    <button data-tab="eq" onclick="switchTab('eq')">📈 股市與三大法人</button>
     <button data-tab="sec" onclick="switchTab('sec')">📊 類股漲跌幅</button>
     <button data-tab="fx" onclick="switchTab('fx')">💱 匯市與原物料</button>
     <button data-tab="bond" onclick="switchTab('bond')">🏦 債券殖利率與利差</button>
@@ -71,8 +72,38 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <button data-tab="corr" onclick="switchTab('corr')">🔀 跨資產連動對比</button>
   </div>
 
+  <!-- TAB 0: 市場總覽 -->
+  <section id="tab-ov">
+    <div class="kpi-grid" id="signalGrid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-bottom:16px;"></div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h3 style="margin:0;">📊 關鍵資產位階表（距離 52 週高點 ＆ 近 5 年歷史百分位）</h3>
+        <span class="sub">百分位越高代表越接近近 5 年高點（純客觀統計，不構成投資建議）</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>資產</th>
+              <th>最新報價</th>
+              <th>單日漲跌</th>
+              <th>距離 52 週高點</th>
+              <th>近 5 年百分位</th>
+              <th style="min-width:140px;">位階視覺化</th>
+            </tr>
+          </thead>
+          <tbody id="posBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;">😱 VIX 恐慌指數走勢（20 警戒 / 30 高度恐慌）</h3>
+      <div class="chart-wrap sm"><canvas id="vixChart"></canvas></div>
+    </div>
+  </section>
+
   <!-- TAB 1: 股市與三大法人 -->
-  <section id="tab-eq">
+  <section id="tab-eq" class="hidden">
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <h3 style="margin:0;">台美股市指數正規化走勢（區間起點 = 100）</h3>
@@ -210,9 +241,9 @@ const LABELS = {
   USDTWD:'USD/TWD', DXY:'美元指數 (DXY)', USDJPY:'USD/JPY', EURUSD:'EUR/USD',
   US10Y:'美債 10Y (%)', US2Y:'美債 2Y (%)', US3M:'美債 3M (%)', T10Y2Y:'10Y-2Y 利差 (%)',
   TLT:'20Y 長債 ETF (TLT)', FEDRATE:'Fed 聯邦資金利率 (%)',
-  GOLD:'黃金期貨 (GC=F)', WTI:'WTI 原油 (CL=F)', BRENT:'布蘭特原油 (BZ=F)'
+  GOLD:'黃金期貨 (GC=F)', WTI:'WTI 原油 (CL=F)', BRENT:'布蘭特原油 (BZ=F)', VIX:'VIX 恐慌指數'
 };
-let curDays = 365, curTab = 'eq', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
+let curDays = 365, curTab = 'ov', fxMode = 'norm', secPeriod = '1M', secLineMkt = 'TW', charts = {};
 let secPicks = [{ mkt:'TW', sym:'00891.TW' }, { mkt:'US', sym:'XLK' }];
 
 (function(){ const s=localStorage.getItem('mmh_theme')||'light'; document.documentElement.setAttribute('data-theme',s); updateBtn(); })();
@@ -286,16 +317,81 @@ function setRange(days){
 function switchTab(t){
   curTab = t;
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active', b.dataset.tab===t));
-  ['eq','sec','fx','bond','rate','corr'].forEach(id=>document.getElementById('tab-'+id).classList.toggle('hidden', id!==t));
+  ['ov','eq','sec','fx','bond','rate','corr'].forEach(id=>document.getElementById('tab-'+id).classList.toggle('hidden', id!==t));
   renderActive();
 }
 function renderActive(){
+  if(curTab==='ov') renderOverview();
   if(curTab==='eq'){ renderEq(); renderInst(); }
   if(curTab==='sec') renderSectors();
   if(curTab==='fx') renderFx();
   if(curTab==='bond') renderBond();
   if(curTab==='rate') renderRate();
   if(curTab==='corr') renderCorr();
+}
+function renderOverview(){
+  // 1. Objective market temperature signal cards
+  const [vixV] = latestVal('VIX');
+  const vixInfo = vixV==null ? ['無資料（重抓後顯示）','#6b7280'] : vixV>=30 ? ['高度恐慌 (≥30)','#dc2626'] : vixV>=20 ? ['波動偏高 (20–30)','#d97706'] : vixV>=15 ? ['正常區間 (15–20)','#2563eb'] : ['低波動平靜 (<15)','#059669'];
+  const [spV] = latestVal('T10Y2Y');
+  const spInfo = spV==null ? ['-','#6b7280'] : spV<0 ? ['倒掛警戒 (<0%)','#dc2626'] : spV<0.5 ? ['偏平緩 (0–0.5%)','#d97706'] : ['正常正斜率 (≥0.5%)','#059669'];
+  const instDates = Object.keys(P.twse_inst || {}).sort();
+  const f5 = instDates.slice(-5).reduce((s,d)=>s+((P.twse_inst[d]||{}).foreign||0),0);
+  const f20 = instDates.slice(-20).reduce((s,d)=>s+((P.twse_inst[d]||{}).foreign||0),0);
+  const fCol = f5>=0 ? '#dc2626' : '#059669';
+  const usSec = (P.sectors||{}).US || {};
+  const rXlk = calcReturn((usSec.XLK||{}).pts, '1M');
+  const rDef = ((calcReturn((usSec.XLP||{}).pts, '1M')||0) + (calcReturn((usSec.XLU||{}).pts, '1M')||0)) / 2;
+  const rotDiff = (rXlk!=null) ? (rXlk - rDef) : null;
+  const rotTxt = rotDiff==null ? '-' : rotDiff>=0 ? '科技領先（Risk-On）' : '防禦領先（Risk-Off）';
+  const rotCol = rotDiff==null ? '#6b7280' : rotDiff>=0 ? '#dc2626' : '#2563eb';
+  document.getElementById('signalGrid').innerHTML = `
+    <div class="kpi" style="border-left:4px solid ${vixInfo[1]}"><div class="lbl">😱 VIX 恐慌指數</div><div class="val" style="color:${vixInfo[1]}">${vixV!=null?fmt(vixV,2):'-'}</div><div class="note">${vixInfo[0]}</div></div>
+    <div class="kpi" style="border-left:4px solid ${spInfo[1]}"><div class="lbl">🏦 美債 10Y−2Y 利差</div><div class="val" style="color:${spInfo[1]}">${spV!=null?fmt(spV,2)+'%':'-'}</div><div class="note">${spInfo[0]}</div></div>
+    <div class="kpi" style="border-left:4px solid ${fCol}"><div class="lbl">💰 外資近 5 日淨買賣超</div><div class="val" style="color:${fCol}">${f5>=0?'+':''}${fmt(f5,1)} 億</div><div class="note">近 20 日累計：${f20>=0?'+':''}${fmt(f20,1)} 億</div></div>
+    <div class="kpi" style="border-left:4px solid ${rotCol}"><div class="lbl">🔄 美股 1M 科技 vs. 防禦</div><div class="val" style="color:${rotCol};font-size:17px;">${rotTxt}</div><div class="note">${rotDiff!=null?`科技 ${rXlk>=0?'+':''}${rXlk.toFixed(1)}% vs 防禦 ${rDef>=0?'+':''}${rDef.toFixed(1)}%`:'-'}</div></div>`;
+
+  // 2. Key asset percentile & distance from 52w high table
+  const watch = [
+    ['TWII','台股加權',0,''],['TW0050','台灣50',2,''],['SPX','S&P 500',1,''],
+    ['NDX','Nasdaq',1,''],['SOX','費半',1,''],['USDTWD','USD/TWD',3,''],
+    ['DXY','美元指數',2,''],['GOLD','黃金期貨',0,''],['WTI','WTI 原油',2,''],
+    ['US10Y','美債 10Y',2,'%'],['TLT','長債 TLT',2,''],['VIX','VIX 恐慌',2,'']
+  ];
+  const cut5y = cutoffDate(1825), cut1y = cutoffDate(365);
+  document.getElementById('posBody').innerHTML = watch.map(([k, lbl, dec, suf]) => {
+    const all = P.series[k] || [];
+    if(!all.length) return '';
+    const last = all[all.length-1][1], prev = all.length>1 ? all[all.length-2][1] : last;
+    const chg = prev ? (last-prev)/prev*100 : 0;
+    const y1 = all.filter(p=>p[0]>=cut1y).map(p=>p[1]);
+    const hi52 = y1.length ? Math.max(...y1) : last;
+    const dd52 = hi52 ? (last-hi52)/hi52*100 : 0;
+    const y5 = all.filter(p=>p[0]>=cut5y).map(p=>p[1]);
+    const pctile = y5.length ? Math.round(y5.filter(v=>v<=last).length / y5.length * 100) : 50;
+    const barCol = pctile>=80 ? '#dc2626' : pctile<=20 ? '#059669' : '#2563eb';
+    return `<tr>
+      <td><b>${lbl}</b></td>
+      <td>${fmt(last,dec)}${suf}</td>
+      <td style="color:${chg>=0?'#dc2626':'#059669'};font-weight:600">${chg>=0?'+':''}${chg.toFixed(2)}%</td>
+      <td style="color:${dd52<-10?'#059669':'var(--muted)'}">${dd52.toFixed(2)}%</td>
+      <td><b>${pctile}%</b></td>
+      <td><div style="background:var(--surface2);border-radius:999px;height:10px;overflow:hidden;border:1px solid var(--border);"><div style="width:${pctile}%;height:100%;background:${barCol};"></div></div></td>
+    </tr>`;
+  }).join('');
+
+  // 3. VIX chart
+  const vixArr = filterSeries('VIX');
+  destroy('vix');
+  if(vixArr.length){
+    charts.vix = new Chart(document.getElementById('vixChart'), {
+      type:'line', data:{ labels:vixArr.map(x=>x[0]), datasets:[
+        { label:'VIX', data:vixArr.map(x=>x[1]), borderColor:'#7c3aed', backgroundColor:'#7c3aed22', fill:true, pointRadius:0, tension:0.15 },
+        { label:'警戒線 (20)', data:vixArr.map(()=>20), borderColor:'#d97706', borderDash:[4,4], pointRadius:0 },
+        { label:'恐慌線 (30)', data:vixArr.map(()=>30), borderColor:'#dc2626', borderDash:[4,4], pointRadius:0 }
+      ]}, options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:css('--text')}}}, scales:baseScales() }
+    });
+  }
 }
 function setSecPeriod(p){
   secPeriod = p;

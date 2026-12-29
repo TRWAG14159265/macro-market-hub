@@ -33,6 +33,7 @@ YAHOO_SYMBOLS = {
     "GOLD": "GC=F",
     "WTI": "CL=F",
     "BRENT": "BZ=F",
+    "VIX": "^VIX",
 }
 
 US_SECTOR_ETFS = {
